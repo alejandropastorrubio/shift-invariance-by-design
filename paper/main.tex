@@ -1,0 +1,850 @@
+% Standalone paper (preprint). Single author. Independent of any coursework.
+% Build: ./build.sh  (tectonic), or pdfLaTeX + BibTeX on Overleaf.
+\documentclass[11pt]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[a4paper,margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[hidelinks]{hyperref}
+\usepackage{caption}
+\captionsetup{font=small,labelfont=bf}
+\usepackage{microtype}
+
+\newtheorem{proposition}{Proposition}
+\newtheorem{corollary}{Corollary}
+\theoremstyle{remark}
+\newtheorem*{remark}{Remark}
+
+\newcommand{\T}{T}
+\newcommand{\D}{D}
+\newcommand{\G}{G}
+\newcommand{\norm}[1]{\lVert #1\rVert}
+\newcommand{\E}{\times 10^}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\setlength{\emergencystretch}{1.5em}
+
+\title{How shift-invariant is a CNN by design?\\[2pt]
+\large Exact results without training, and what newer training recipes add}
+\author{Alejandro Pastor Rubio}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+LeCun et al.\ (1998) wrote that convolutional networks combine local receptive fields, shared
+weights and sub-sampling ``to ensure some degree of shift, scale, and distortion invariance''. We
+ask what degree of shift invariance the architecture itself guarantees, without training any model.
+With circular padding, a global average pool and maps that tile evenly, a CNN of total stride $S$ is
+exactly invariant to shifts by multiples of $S$; with unfiltered sub-sampling, no other tested shift
+is exact. We confirm this to rounding error in 15 small networks, in 10 of 13 standard architectures
+with random weights and in three pretrained ResNet-50s
+whose padding is swapped at inference. When the last sub-sampling feeds the global pool directly, a
+shift by $S/2$ changes the output by $Ha+H^2b$, where $H$ is the Nyquist response of the last filter,
+so for generic weights the output is unchanged if and only if $H=0$, as for average pooling. Between
+lattice shifts, at identical weights, average pooling changes the output 7.8 times less than max
+pooling. On 1{,}000 ImageNetV2 images, torchvision's newer training recipe raises the shift
+consistency of ResNet-50 by 3.1 points, comparable to anti-aliasing (2.6; difference 0.5, 95\%
+interval $-0.6$ to $1.6$), by another route: relative to the distance between images, anti-aliasing
+makes the logits move less under a one-pixel shift and the newer recipe makes them move more, while
+its top-1 margin, in units of the one-pixel logit change, doubles. This pattern replicates, under
+rules written before the checkpoints were loaded, in three of four further architectures. Two
+caveats bound it: about half of the ResNet-50 gain comes from images that only the newer checkpoint
+classifies correctly, and at equal margin newer-recipe networks flip 1.5 to 2.2 times as often as
+the original ones, against 0.74 to 1.33 between architectures trained with the same recipe.
+\end{abstract}
+
+% ============================================================================================
+\section{Introduction}
+\label{sec:intro}
+
+In their account of LeNet-5, \citet[Sect.~II.A]{lecun1998gradient} described convolutional
+networks as combining three architectural ideas, local receptive fields, shared weights and spatial
+sub-sampling, ``to ensure some degree of shift, scale, and distortion invariance''. The sentence is
+carefully hedged, and textbooks repeat it with the same care: shared weights make convolution
+equivariant to translation, and pooling adds approximate invariance to small
+shifts~\citep{goodfellow2016deep,lecun2015deep,prince2023understanding}. Popular accounts credit the
+success of CNNs to that equivariance~\citep{pavlus2020idea}.
+
+The hedge hides a question that later work answered only in parts. \citet{azulay2019why} showed that
+a one-pixel translation can change the prediction of an ImageNet classifier, blamed sub-sampling that
+ignores the sampling theorem, and noted that exact invariance can hold only for shifts by multiples
+of the sub-sampling factor. \citet{zhang2019making} added a low-pass filter before sub-sampling and
+improved consistency; \citet{chaman2021truly} made CNNs exactly shift-invariant by adaptive
+polyphase sampling. Others have shown that padding leaks absolute position~\citep{kayhan2020translation},
+that rotations and translations found by search act as adversarial examples~\citep{engstrom2019exploring}, that most
+standard CNNs are not architecturally invariant yet can learn to be~\citep{biscione2021convolutional},
+and that training scale and recipe can matter more than architecture for learned
+equivariance~\citep{gruver2023lie}. What is still missing is a precise statement of how much
+invariance the \emph{design} guarantees, which ingredient provides it, and how that differs from
+what training adds.
+
+We answer these questions without training any model. A property of the architecture must hold for
+random weights, so random-weight networks test the design; public checkpoints, evaluated at
+inference only, show what training adds on top. Our contributions are:
+\begin{enumerate}
+\item \textbf{The lattice, with its conditions.} We state precisely a fact that is known in
+  parts~\citep{azulay2019why,zhang2019making}: with circular padding, a global average pool and maps
+  that tile evenly, a CNN of total stride $S$ is exactly invariant on the lattice of multiples of $S$
+  (Proposition~\ref{prop:lattice}). The proof uses shared weights, the global pool and the boundary;
+  it makes no use of local receptive fields, and it does not apply to LeNet-5, which had no global
+  pool. We confirm it to rounding error in small CNNs, in 10 of 13 standard architectures (the other
+  three each break a stated condition), in a Vision Transformer without position embedding, and in
+  three pretrained ResNet-50s with circular padding swapped in at inference, which are 100\%
+  consistent at shifts of 32 and 64 pixels.
+\item \textbf{A law for the last sub-sampling.} A shift by $S/2$ changes the output by $Ha+H^2b$,
+  where $H$ is the filter's response at the Nyquist frequency and $a,b$ do not depend on the filter
+  (Proposition~\ref{prop:law}). Measured with two filters, $a$ and $b$ predict the change for the
+  three other filters with $H\ne0$ to within $2\E{-14}$. The law covers a last stage that feeds the
+  global pool directly, as in LeNet-style average pooling; none of the standard architectures we
+  test has that form.
+\item \textbf{Operators at identical weights.} Between lattice shifts, average pooling changes the
+  output 7.8 times less than max pooling and blur pooling 14 times less, in all 20 initialisations;
+  where pointwise nonlinearities sit determines which shifts stay exact.
+\item \textbf{What training adds.} On ImageNetV2, torchvision's newer training
+  recipe~\citep{vryniotis2021train} raises the shift consistency of ResNet-50 by about as much as
+  anti-aliasing does, by another route: relative to the distance between images, anti-aliasing
+  reduces how much the logits move and the recipe increases it, while the recipe's margin per
+  one-pixel logit change doubles. The pattern replicates in three of four further architectures
+  under a rule fixed before their weights were loaded. Two post hoc analyses bound it: half of the
+  gain comes from images that only the newer checkpoint classifies correctly, and at equal margin
+  the newer checkpoints flip more often than architecture differences alone would explain.
+\end{enumerate}
+Our reading of the 1998 sentence is that it holds as hedged and that its ``some degree'' can be
+stated exactly; the ingredient that turns equivariance into invariance, a global pool, is not among
+the three it names.
+
+% ============================================================================================
+\section{Related work}
+\label{sec:related}
+
+\paragraph{Aliasing and sub-sampling.} The link between sub-sampling and shift sensitivity goes
+back to shiftable multiscale transforms~\citep{simoncelli1992shiftable}. \citet{azulay2019why}
+brought it to deep networks; \citet{zhang2019making} proposed blur pooling and already used circular
+padding and circular shifts as a clean testbed, observing on CIFAR-10 features that
+shift-equivariance holds periodically with a period that doubles at each down-sampling.
+\citet{chaman2021truly} achieve exact invariance with adaptive polyphase sampling;
+\citet{michaeli2023alias} remove the aliasing introduced by nonlinearities with polynomial
+activations; \citet{karras2021alias} built alias-free generators. \citet{lee2020grid} visualised a
+grid pattern in the features of ResNet-50 and MobileNetV2. Our Proposition~\ref{prop:lattice}
+collects these observations into one statement with explicit conditions; to our knowledge
+Proposition~\ref{prop:law} and the identical-weight comparison have not been reported, though
+both are elementary.
+
+\paragraph{Padding and position.} \citet{kayhan2020translation} showed that zero padding lets
+convolutional layers encode absolute position. We use the opposite intervention: replacing zero
+padding by circular padding at inference in pretrained networks, which isolates sub-sampling as the
+cause of what remains.
+
+\paragraph{Learned invariance.} \citet{biscione2021convolutional} found that, apart from
+DenseNet-121, none of the CNNs they tested was architecturally invariant to translation, yet all
+could learn invariance, for example from ImageNet pretraining. \citet{gruver2023lie} measured learned
+equivariance with the Lie derivative across hundreds of checkpoints and found that scale and
+training recipe can matter more than architecture; their measure is computed on softmax outputs.
+On small networks, \citet{moskalev2023genuine} distinguish invariance of the predictive
+distribution from invariance of the logits. For Vision Transformers, \citet{rojasgomez2024making} make the architecture
+truly shift-equivariant and \citet{shifman2024lost} show that modern networks remain sensitive to small
+realistic transformations. Shift invariance also interacts with adversarial
+robustness~\citep{singla2021shift}, and equivariance is the organising principle of geometric deep
+learning~\citep{bronstein2021geometric}.
+
+\paragraph{Margins.} A prediction cannot change unless its margin is small compared with the change
+of the output; \citet{tsuzuku2018lipschitz} state the $\sqrt2$ form of this bound used in
+Sect.~\ref{sec:margin}. We use it to separate two ways in which a network can keep its prediction
+under a shift: by not changing its output, or by having a large margin.
+
+% ============================================================================================
+\section{Analysis}
+\label{sec:analysis}
+
+Feature maps are periodic (circular padding) and indexed by $\mathbb{Z}_N^2$. $\T_a$ shifts a map
+by $a$ samples, $\D_s$ keeps every $s$-th sample, $C_w$ is a convolution with weights $w$, $\sigma$
+a pointwise nonlinearity and $\G$ the global average over positions. A network is
+$f=W\,\G\,\Phi$, where $\Phi$ is a composition of stages built from $C_w$, $\sigma$, filters and
+$\D_s$, with total stride $S$ (the product of the sub-sampling factors), and $W$ a linear classifier.
+
+\subsection{Exact invariance on the stride lattice}
+
+Convolutions and pointwise maps commute with every shift; sub-sampling commutes only with shifts
+on its own grid:
+\begin{equation}
+C_w\T_a=\T_aC_w,\qquad \sigma\,\T_a=\T_a\,\sigma,\qquad \D_s\T_{sa}=\T_a\D_s .
+\label{eq:commute}
+\end{equation}
+
+\begin{proposition}[Lattice]\label{prop:lattice}
+Assume circular padding, sub-sampling at a fixed phase, map sides divisible by the sub-sampling
+factor of every stage, and no position-dependent operation (such as a position embedding). Then
+$\Phi\,\T_{kS}=\T_k\,\Phi$ for every integer $k$, and therefore $f(\T_{kS}x)=f(x)$.
+\end{proposition}
+
+\begin{proof}
+Apply~\eqref{eq:commute} stage by stage: a shift by a multiple of the remaining stride passes every
+convolution and nonlinearity, and each sub-sampling by $s$ divides it by $s$. After the last stage
+the shift is $\T_k$, and $\G\T_k=\G$.
+\end{proof}
+
+For a shift that is not a multiple of $s$ at some sub-sampling, $\D_s\T_a$ keeps a different set of
+samples and the identity fails. Whether the output then changes depends on the filters, the
+nonlinearities and the input (a constant image is invariant to every shift); we do not prove a
+converse, but in every unfiltered network we tested, every shift off the lattice changes the output
+(Sect.~\ref{sec:res-lattice}).
+
+\begin{remark}
+The argument uses shared weights (convolution commutes with shifts), a \emph{global} pool and a
+boundary that respects~\eqref{eq:commute}; zero padding does not. It makes no use of local receptive
+fields. LeNet-5's last convolution spans its whole $5\times5$ map, which amounts to flattening it
+into fully connected layers, so the argument gives LeNet-5 no exact invariance at any shift. A Vision
+Transformer without position embedding fits the same scheme: a shift by a multiple of the patch size
+permutes its tokens, and the output depends only on the set of tokens.
+\end{remark}
+
+\subsection{The last sub-sampling stage}
+
+Let the stages before the last have total stride $S/2$, and let the last stage be $\D_2(h\ast u)$,
+followed directly by $\G$. Here $u$ is an $N\times N$ map with $N$ even, and $h$ a separable filter
+with unit DC gain and Nyquist response $H=\sum_n h[n](-1)^n$, with $n$ counted from the centre tap
+(the left of the two central taps for even lengths; the sign convention does not affect $H^2$ or
+$H=0$).
+
+\begin{proposition}[Last sub-sampling law]\label{prop:law}
+Under these conditions,
+\begin{equation}
+f(\T_{S/2}x)-f(x)=Ha+H^2b,\qquad a=-\tfrac{2}{N^2}W\hat u(\pi,0),\quad b=-\tfrac{2}{N^2}W\hat u(\pi,\pi),
+\label{eq:law}
+\end{equation}
+where $\hat u$ is the discrete Fourier transform of $u$ and $a,b$ do not depend on $h$. Hence the
+output is unchanged for every input if and only if $H=0$ (for generic $a,b$), and $a,b$ measured
+with two filters of distinct non-zero $H$ predict the change for any third filter.
+\end{proposition}
+
+\begin{proof}
+For a periodic signal $v$ of even length $N$, the mean over the even samples is
+$\frac{2}{N}\sum_{m}v[2m]=\frac1N\sum_n v[n]\,(1+(-1)^n)=(\hat v(0)+\hat v(\pi))/N$. In two
+dimensions the mean over the even-even sub-lattice is
+$N^{-2}[\hat v(0,0)+\hat v(\pi,0)+\hat v(0,\pi)+\hat v(\pi,\pi)]$. With $v=h\ast u$ and $h$ separable,
+$\hat v(\omega_1,\omega_2)=\hat h(\omega_1)\hat h(\omega_2)\hat u(\omega_1,\omega_2)$, $\hat h(0)=1$ and
+$\hat h(\pi)=H$, so
+$\G\D_2(h\ast u)=N^{-2}[\hat u(0,0)+H\hat u(\pi,0)+H\hat u(0,\pi)+H^2\hat u(\pi,\pi)]$. By
+Proposition~\ref{prop:lattice}, a horizontal shift of the input by $S/2$ shifts $u$ by one sample,
+which multiplies $\hat u(\omega_1,\omega_2)$ by $e^{-i\omega_1}$: it flips the sign of
+$\hat u(\pi,0)$ and $\hat u(\pi,\pi)$ and leaves the other two terms unchanged. Applying $W$ gives
+\eqref{eq:law}.
+\end{proof}
+
+$H=0$ holds for LeNet's $2\times2$ average and for every binomial filter; it fails for strided
+convolution and for max pooling ($H=1$, taking $u$ after the stride-1 maximum) and for a sampled
+Gaussian. The law needs the last sub-sampling to feed the global pool directly; none of the standard
+architectures we test has that form, so it describes LeNet-style average-pooled last stages rather
+than modern networks. In a linear network with a Nyquist zero at every stage the output depends only
+on the channel means of the input, so exactness at every shift is immediate. A pointwise nonlinearity
+does not commute with the half-sample shift that a sub-sampled signal undergoes~\citep{azulay2019why};
+Sect.~\ref{sec:res-operators} shows experimentally that once a nonlinearity follows a sub-sampling,
+the filters we tested reduce the change but do not remove it.
+
+\subsection{Consistency is not invariance}
+\label{sec:margin}
+
+Let $z\in\mathbb{R}^K$ be the logits, $m$ the margin of the top-1 class over the runner-up, and
+$\Delta=\norm{z(\T_dx)-z(x)}$. A difference of two logits changes by at most $\sqrt2\,\Delta$, so the
+top-1 class can change only if $m\le\sqrt2\,\Delta$~\citep{tsuzuku2018lipschitz}. A network can
+therefore keep its prediction under a shift in two ways: by keeping $\Delta$ small (invariance) or by
+keeping $m$ large (margin). Consistency, the share of predictions that survive a shift, mixes the
+two; a measure on softmax outputs~\citep{gruver2023lie} mixes them as well, since a large margin
+saturates the softmax. We report both $\Delta$ and $m$, and their ratio $m/\Delta$, the margin in
+units of the one-pixel logit change.
+
+Raw logit distances are not comparable across training recipes: the newer recipes we study shrink
+the whole logit scale about fourfold (for ResNet-50 the mean distance between the logits of two
+images falls from 103.7 to 23.2), plausibly through label smoothing and mixing augmentation. We
+therefore compare checkpoints with two scale-free quantities: $r(1)$, the one-pixel change relative
+to the between-image distance, and $m/\Delta$, which needs no normaliser at all. Raw values are in
+Table~\ref{tab:raw}.
+
+% ============================================================================================
+\section{Experimental setup}
+\label{sec:setup}
+
+\paragraph{Metrics.} For outputs $z(\cdot)$ and a shift of $d$ pixels, the relative change $r(d)$
+is the mean of $\norm{z(\T_dx)-z(x)}$ over images divided by the mean distance between the outputs
+of two different images: $r=0$ is invariance and $r=1$ a change as large as replacing the image.
+For random-weight networks the second image is a fixed partner (the next image in the batch); for
+pretrained networks it is the mean distance to all other images, at the centre window. The
+consistency $c(d)$ is the share of images whose top-1 class is unchanged~\citep{zhang2019making}.
+The margin $m$ is the top-1 logit minus the runner-up, averaged over window positions; we report it
+divided by the same between-image distance as $r$, and as the ratio of the mean margin to the mean
+one-pixel logit change. No labels enter any of these metrics; accuracy is reported only to describe
+the checkpoints.
+
+\paragraph{Random-weight networks.} All run in float64 on the CPU with PyTorch~\citep{paszke2019pytorch}.
+The small CNN has three stages of $3\times3$ convolutions with 16, 32 and 64 channels, ReLU and one
+of five down-sampling operators (strided convolution; $2\times2$ max pooling; max then binomial
+blur, the MaxBlurPool of~\citep{zhang2019making}; $2\times2$ average pooling; binomial
+$[1,2,1]^{\otimes2}/16$ blur then sub-sampling), followed by global average pooling and a linear
+layer; total stride $S=8$ unless stated. Inputs are 500 CIFAR-10 test images~\citep{krizhevsky2009learning},
+weights are He-initialised~\citep{he2015delving} with 20 seeds, and within each seed all operators
+share the \emph{same} convolution weights, so the operator is the only difference. Standard
+architectures come from torchvision with \texttt{weights=None}, every padding made circular.
+
+\paragraph{Pretrained checkpoints.} We use ResNet-50~\citep{he2016deep} trained with torchvision's
+original and newer recipes~\citep{vryniotis2021train} (weights \texttt{IMAGENET1K\_V1} and
+\texttt{IMAGENET1K\_V2}), the
+anti-aliased ResNet-50 of \citet{zhang2019making} (package \texttt{antialiased-cnns} 0.3, filter size
+4, fine-tuned from the original weights) and ViT-B/16~\citep{dosovitskiy2021image}; for the
+replication, both recipes of ResNet-101, ResNeXt-50 $32\times4$d, Wide ResNet-50-2 and MobileNetV2.
+Images are 1{,}000 ImageNetV2 matched-frequency images, one per class~\citep{recht2019imagenet},
+resized to $256\times256$; a second sample of 1{,}000 images shares no image with the first.
+Checkpoints run in float32 on an Apple GPU. For the eight E11 checkpoints the logits on eight images
+agree with a float64 CPU run to within $2.3\E{-5}$ of the logit spread; for the ResNet-50s with circular
+padding, $r(32)$ is $\le4.1\E{-7}$ in float32 and $\le5.4\E{-16}$ in float64.
+
+\paragraph{Statistics and pre-specification.} Intervals are 95\% percentile bootstrap intervals,
+paired over initialisations for random weights and over images for checkpoints, with 2{,}000
+resamples (1{,}000 for the margin calibration, 20{,}000 for the Bonferroni check).
+Each hypothesis (Table~\ref{tab:hypotheses}) has a rejection rule. H1 to H3 were fixed before any
+experiment and restate published predictions~\citep{azulay2019why,zhang2019making,gruver2023lie}.
+H4 to H7 arose from the first experiments; each was then tested on a new run with its rule written in
+the analysis or experiment code beforehand, and H5 to H7 again on the disjoint sample and with
+vertical shifts. The rules were not lodged with an external registry, so their timing rests on our
+own record. Several analyses were added after the results were known, partly in response to
+reviews of a draft, and carry no rule: the margin calibration and its control
+(Sect.~\ref{sec:res-margin}), the decomposition of the recipe gain by correctness, the raw logit
+values and a Bonferroni check of the replication.
+
+\paragraph{Experiments.} Table~\ref{tab:experiments} lists them; the numbering follows the code.
+
+\begin{table}[t]
+\centering\small
+\caption{Experiments. All are inference only; no model is trained.}
+\label{tab:experiments}
+\begin{tabular}{@{}lL{11.6cm}@{}}
+\toprule
+E1 & Small CNN, five operators and no sub-sampling, $S\in\{2,4,8,16\}$; circular shifts of 1 to 16 pixels. \\
+E2 & Untrained ResNet-50 and ViT-B/16 at 224 pixels (16 images, 5 seeds), released and circular padding, with and without position embedding. \\
+E3 & Pretrained checkpoints as released: a 224-pixel window slides 1 to 32 pixels inside the 256-pixel image, compared with the window at offset 0; also circular shifts. \\
+E4 & E3 with circular padding swapped in at inference, circular shifts of up to 64 pixels. \\
+E5 & Small CNN, nine last-stage filters at identical weights: test of Proposition~\ref{prop:law}. \\
+E6 & Every pair of the 33 window positions of E3; repeated on the disjoint sample and with vertical shifts. \\
+E7 & Small CNN with linear, ReLU, GELU and tanh activations, and ReLU at one stage only. \\
+E8 & Small CNN with linear or ReLU layers between the last sub-sampling and the global pool. \\
+E9 & Thirteen torchvision architectures with random weights and circular padding (8 images, 3 seeds). \\
+E10 & Small CNN with LeNet's flattening classifier instead of a global pool. \\
+E11 & E6 on both recipes of ResNet-101, ResNeXt-50, Wide ResNet-50-2 and MobileNetV2, under rules written before these checkpoints were loaded. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ============================================================================================
+\section{Results}
+\label{sec:results}
+
+Table~\ref{tab:hypotheses} gives every hypothesis, its rejection rule and the verdict.
+
+\begin{table}[t]
+\centering\small
+\caption{Hypotheses, the outcome fixed in advance as rejecting each, and the result. Differences in
+consistency are in percentage points; margins are on the scale of $r$.}
+\label{tab:hypotheses}
+\begin{tabular}{@{}L{8.6cm}L{6.6cm}@{}}
+\toprule
+Hypothesis and rejection rule & Verdict and evidence \\
+\midrule
+\textbf{H1} With circular padding and a global pool, shifts by multiples of $S$ leave the output
+unchanged; without filtering, no other shift does. \emph{Rejected if} either fails.
+& \textbf{Supported.} $r<5\E{-16}$ at multiples of $S$; unfiltered, $r\ge0.017$ elsewhere (E1); E2, E4, E9. \\
+\textbf{H2} Between lattice shifts, at identical weights, average and blur pooling change the output
+less than max pooling and strided convolution. \emph{Rejected if} not so when paired.
+& \textbf{Supported.} 20 of 20 seeds; 7.8 and 14 times below max pooling (E1). \\
+\textbf{H3} A newer training recipe raises consistency at least about as much as anti-aliasing.
+\emph{Rejected if} the interval of (recipe effect $-$ anti-aliasing effect) lies below zero. (This
+rule can only reject; not rejecting it does not show equality.)
+& \textbf{Not rejected.} $+3.1$ and $+2.6$, difference $0.5$ ($-0.6$, $1.6$) (E6); first test $+2.1$ and $+3.0$, difference $-0.9$ ($-2.5$, $0.7$) (E3). \\
+\textbf{H4} A shift by $S/2$ leaves the output unchanged if and only if $H=0$, and~\eqref{eq:law}
+predicts the change. \emph{Rejected if} a filter breaks this or the prediction errs by more than $10^{-9}$.
+& \textbf{Supported.} Table~\ref{tab:law} (E5). \\
+\textbf{H5a} The stride lattice shows in the released ResNet-50's predictions. \emph{Rejected if}
+the interval of $c(16)-\tfrac12[c(15)+c(17)]$ includes zero.
+& \textbf{Supported.} $+1.3$ ($1.0$, $1.5$) (E6). \\
+\textbf{H5b} The newer recipe flattens that peak. \emph{Rejected if} the interval of the difference
+between recipes includes zero.
+& \textbf{Rejected.} $0.2$ ($-0.1$, $0.6$) (E6). \\
+\textbf{H6} ViT-B/16 is less consistent at half-patch than at whole-patch shifts. \emph{Rejected if}
+the interval of $c(8)-c(16)$ includes zero.
+& \textbf{Supported.} $-5.5$ ($-6.4$, $-4.4$) (E6). \\
+\textbf{H7} Anti-aliasing lowers $r(1)$; the newer recipe does not, and raises the margin.
+\emph{Rejected if} any part fails.
+& \textbf{Supported.} $r(1)$: $-0.019$ and $+0.028$; margin: $+0.004$ and $+0.067$ (E6). \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{The architecture guarantees exactly the stride lattice}
+\label{sec:res-lattice}
+
+In all 15 combinations of operator and depth in E1, $r<5\E{-16}$ at multiples of $S$; with
+unfiltered sub-sampling, every other shift gives $r\ge0.017$ (Fig.~\ref{fig:untrained}a;
+Table~\ref{tab:e1} in the appendix). Filtered operators are also exact at odd multiples of $S/2$,
+as Proposition~\ref{prop:law} predicts. Without sub-sampling, every shift is exact. With LeNet's
+flattening classifier instead of a global pool, no shift is exact: $r\ge0.049$ for every operator
+(E10) and $r\ge0.27$ even without sub-sampling.
+
+The lattice holds in standard architectures (Fig.~\ref{fig:lattice}a; Table~\ref{tab:e9}). Ten of
+13 torchvision architectures with random weights and circular padding are exact at 32 and 64 pixels
+and at no other tested shift. The other three break a condition of Proposition~\ref{prop:lattice}:
+VGG-11 flattens its last map, and with a global pool instead it is exact again; AlexNet both
+flattens its last map and has maps that do not tile the image (with a global pool it is still not
+exact); SqueezeNet's first unpadded stride-2 convolution yields maps that do not tile the image. ViT-B/16 without position embedding is exact at multiples of 16, its patch size.
+
+As Proposition~\ref{prop:lattice} requires for any weights, trained networks obey the lattice too. With circular padding swapped in at inference, the original, new-recipe
+and anti-aliased ResNet-50s are 100\% consistent at 32 and 64 pixels and at most 96.3\% consistent at
+any other shift (Fig.~\ref{fig:lattice}b), at a cost of 1.2 to 4.9 points of accuracy. Between
+lattice shifts the swap changes mean consistency over 1 to 8 pixels by $-0.4$ ($-2.0$, $1.3$),
+$-0.8$ ($-2.1$, $0.5$) and $+1.0$ ($-0.7$, $2.8$) points, all intervals within about 2 points of
+zero: borders explain little of the failures between lattice points.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig1_untrained.pdf}
+\caption{Random-weight three-stage CNNs ($S=8$, circular padding, global average pooling), 500
+CIFAR-10 images, 20 initialisations. (a)~Mean $r(d)$ on a broken axis: zero to rounding error (grey
+band) at multiples of 8 for every operator and at multiples of 4 for the filtered ones. (b)~Mean $r$
+over shifts 1, 2, 3, 5, 6, 7 at identical weights, one marker per initialisation; bars and numbers
+are means.}
+\label{fig:untrained}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig2_lattice.pdf}
+\caption{The lattice in standard networks. (a)~Random weights at 224 pixels (16 images, 5
+initialisations): $r(d)$ is zero to rounding error only at multiples of 32 for ResNet-50 with
+circular padding and of 16 for ViT-B/16 without position embedding. (b)~Pretrained ResNet-50
+(original recipe), 1{,}000 images, circular shifts: consistency with 95\% intervals as released
+(dashed) and with circular padding swapped in (solid).}
+\label{fig:lattice}
+\end{figure}
+
+\subsection{Between lattice shifts: the filter protects, the nonlinearity limits}
+\label{sec:res-operators}
+
+At identical weights, average pooling changes the output 7.8 times less than max pooling ($7.4$,
+$8.2$) and 15.7 times less than strided convolution; blur pooling changes it 14.0 and 28.1 times
+less, in all 20 initialisations (Fig.~\ref{fig:untrained}b). With a flattening classifier, average
+pooling still moves the output 2.6 times less than max pooling at a one-pixel shift (E10).
+
+Proposition~\ref{prop:law} holds to rounding error (Table~\ref{tab:law}): the four filters with
+$H=0$ give $r(S/2)\approx3\E{-16}$, the five others $0.002$ to $0.11$, and $a,b$ solved from two
+reference filters predict the change for the three other filters with $H\ne0$ to within $2\E{-14}$
+relative error. Since the law is an identity, this checks the derivation and the implementation
+rather than an empirical claim.
+
+Where the nonlinearity sits decides which shifts stay exact (E7, E8; Tables~\ref{tab:e7}
+and~\ref{tab:e8}). A linear network with binomial filters is exact at every shift, as it must be,
+since its output depends only on the channel means of the input. A single ReLU at stage $s$ leaves exactness only at multiples of
+$2^{s-1}$, whether the filter is binomial or an ideal low-pass; GELU and tanh behave like ReLU. One
+ReLU layer between the last sub-sampling and the global pool removes the exactness at $S/2$; a
+linear layer there does not. An ideal low-pass filter does not beat the binomial filter between
+lattice shifts: with ReLU it changes the output 1.19 times as much, in 20 of 20 initialisations
+(an observation we did not predict).
+
+\begin{table}[t]
+\centering\small
+\caption{Test of Proposition~\ref{prop:law} (E5): the network of E1 with blur pooling, only the
+last-stage filter changes (500 images, 20 initialisations). The error is that of $Ha+H^2b$, with
+$a,b$ solved from the two reference filters, relative to the change under the identity filter; the
+largest over initialisations is shown.}
+\label{tab:law}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Last-stage filter & $H$ & $r(S/2)$ & Error \\
+\midrule
+Identity $[1]$ (reference) & $1.000$ & $1.1\E{-1}$ & -- \\
+$[1,6,1]/8$ (reference) & $0.500$ & $5.0\E{-2}$ & -- \\
+Box $[1,1,1]/3$ & $-0.333$ & $3.3\E{-2}$ & $1.6\E{-14}$ \\
+Gaussian, $\sigma=1$, 3 taps & $-0.096$ & $9.4\E{-3}$ & $8.2\E{-15}$ \\
+Gaussian, $\sigma=1$, 5 taps & $0.023$ & $2.3\E{-3}$ & $7.4\E{-15}$ \\
+Box $[1,1]/2$ (average pooling) & $0$ & $2.6\E{-16}$ & $3.5\E{-15}$ \\
+Binomial $[1,2,1]/4$, $[1,3,3,1]/8$, $[1,4,6,4,1]/16$ & $0$ & $\le2.8\E{-16}$ & $\le3.7\E{-15}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Pretrained networks: two routes to consistency}
+\label{sec:res-pretrained}
+
+As released, a one-pixel shift of the window changes 5\% to 7\% of the predictions of each of the
+four E6 checkpoints (Fig.~\ref{fig:pretrained}a). Over shifts of 1 to 8 pixels and all window pairs (E6), the
+newer recipe raises the mean consistency of ResNet-50 by $3.1$ points ($1.9$, $4.2$) and
+anti-aliasing by $2.6$ ($1.4$, $3.6$). The data cannot order them: the difference is $0.5$ ($-0.6$,
+$1.6$), so the two gains are comparable but not shown to be equal. On images both networks classify
+correctly, the gains are $1.9$ and $1.0$ points. The first, single-reference test (E3) had the order
+reversed ($+2.1$ and $+3.0$; difference $-0.9$, $-2.5$ to $0.7$); both the all-pairs test and its
+replications (Table~\ref{tab:replication}) give the same verdict.
+
+The routes differ (Fig.~\ref{fig:pretrained}b). Relative to the distance between images,
+anti-aliasing lowers the one-pixel logit change $r(1)$ from $0.075$ to $0.057$, while the newer recipe
+\emph{raises} it to $0.104$ and raises the margin more, from $0.032$ to $0.100$ on the same scale.
+In units of the one-pixel logit change, a measure free of any normaliser, the margin is $0.43$
+originally, $0.64$ with anti-aliasing and $0.96$ with the newer recipe. In raw logits every
+distance of the newer recipe is smaller, because its whole logit scale shrinks fourfold
+(Table~\ref{tab:raw}); anti-aliasing leaves the scale almost unchanged, so for it raw and relative
+values agree.
+
+About half of the recipe's gain comes with its accuracy. Splitting images by correctness at the
+centre window (Table~\ref{tab:strata}), the 95 images that only the newer ResNet-50 classifies
+correctly gain $16.4$ points and contribute $1.6$ of the $3.1$; the 616 images both classify
+correctly gain $1.9$ and contribute $1.2$. The same holds in the other architectures, and in
+ResNeXt-50 the gain on images both classify correctly is $+0.3$ ($-0.4$, $1.0$). No flip
+in any checkpoint violates the bound of Sect.~\ref{sec:margin}, and the margin in these units
+predicts which predictions flip (AUC $0.94$ to $0.95$).
+
+\paragraph{Replication across architectures (E11).} Before loading the eight further checkpoints
+we fixed three rules per architecture: consistency over 1 to 8 pixels rises (P1), $r(1)$ does not
+fall (P2) and the margin rises (P3), each by its 95\% interval; the result counts as replicated if
+all three hold in at least three of the four architectures, and as general only if they hold in all
+four. We named MobileNetV2 in advance as the weakest test, because its newer recipe adds only 0.3
+points of published ImageNet accuracy (top-1 71.878 and 72.154 in the torchvision 0.29.2 weight
+metadata). The result replicates and is not general
+(Fig.~\ref{fig:pretrained}c; Table~\ref{tab:e11}). In ResNet-101, ResNeXt-50 and Wide ResNet-50-2
+consistency rises by $2.2$, $1.8$ and $3.7$ points, $r(1)$ rises and the margin on the scale of $r$
+grows 2.4 to 3.6 times; in ResNeXt-50 the gain vanishes on images both checkpoints classify correctly
+($+0.3$, $-0.4$ to $1.0$). In MobileNetV2 the margin doubles and $r(1)$ rises, yet
+consistency does not change ($-0.1$; $-1.3$ to $1.2$). With Bonferroni intervals for the 12 tests,
+no verdict changes.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig3_pretrained.pdf}
+\caption{Public checkpoints on 1{,}000 ImageNetV2 images resized to 256 pixels; torchvision
+\texttt{IMAGENET1K\_V1} (original recipe) and \texttt{IMAGENET1K\_V2} (newer recipe), the
+anti-aliased ResNet-50 and ViT-B/16. (a)~Consistency against the shift between two windows, all
+pairs, with 95\% bootstrap bands. (b)~Logit change $r(1)$ and top-1 margin on the scale of $r$;
+arrows run from the original (blue) to the newer recipe (orange) for the architectures numbered in
+(c), and from the original ResNet-50 to its anti-aliased version. (c)~Newer recipe minus original:
+change in mean consistency over shifts of 1 to 8 pixels, with 95\% intervals.}
+\label{fig:pretrained}
+\end{figure}
+
+\subsection{The margin overstates the recipe's gain}
+\label{sec:res-margin}
+
+If the margin, in units of the one-pixel logit change, were a common currency, a network should flip
+equally often at equal margin whatever its recipe. We test this after the fact by taking the
+original checkpoint's flip rate as a function of this ratio (20 quantile bins of the per-window ratio)
+and applying it to the newer checkpoint's distribution of ratios. The newer checkpoints flip 1.5 to
+2.2 times as often as this predicts: ResNet-50 $1.87$ ($1.73$, $2.02$), ResNet-101 $2.20$, ResNeXt-50
+$2.08$, Wide ResNet-50-2 $1.50$, MobileNetV2 $1.65$ (Fig.~\ref{fig:margin}; Table~\ref{tab:calib}).
+The anti-aliased ResNet-50 flips as predicted from the original ($1.06$; $0.98$, $1.13$). As a
+control, the same comparison between architectures trained with the \emph{same} recipe, ResNet-50
+against each of the other four, gives $0.74$ to $1.33$ (Table~\ref{tab:calib}): other architectures
+differ from ResNet-50 less than a newer recipe does, though Wide ResNet-50-2 ($1.50$ across recipes,
+$1.33$ within the original recipe) is close to that range. ViT-B/16 against ResNet-50 gives $2.03$, so
+a ratio near 2 can also arise from a change of architecture family. The margin
+alone predicts flips almost as well as the ratio (AUC $0.91$ to $0.95$), so much of the AUC reflects
+the plain fact that low-confidence predictions flip. For ResNet-50 the original checkpoint's curve
+predicts a flip rate of $0.029$ for the newer one; the observed rate is $0.055$, against $0.068$ for
+the original. A newer recipe keeps predictions through margin rather than through smaller relative logit
+changes, but at a given margin its predictions are more fragile, and the margin overstates its gain.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig4_margin_check.pdf}
+\caption{Margin calibration (post hoc). (a)~Flip rate between neighbouring windows against the
+margin in units of the one-pixel logit change, 20 quantile bins, for the three ResNet-50 checkpoints;
+bins with no flip are omitted, and no flip occurs above the bound $\sqrt2$. (b)~Observed flip rate
+divided by the rate predicted from the original checkpoint's curve at the same margin, with 95\%
+bootstrap intervals over images: newer recipe against original for five architectures, and the
+anti-aliased ResNet-50 and ViT-B/16 against the original ResNet-50.}
+\label{fig:margin}
+\end{figure}
+
+\subsection{The lattice shows through after training}
+\label{sec:res-signature}
+
+Over all window pairs, each ResNet-50's consistency peaks at multiples of 4 pixels, the stride of its
+first two layers, and most at 16 pixels (the largest of the bumps at multiples of 4): $c(16)$ exceeds the mean of its neighbours by $1.3$ points
+($1.0$, $1.5$) for the original recipe (Fig.~\ref{fig:pretrained}a). We had expected the newer recipe
+to flatten this peak, because a single-reference test suggested so; over all window pairs it does not
+($+1.0$ points; difference between recipes $0.2$, $-0.1$ to $0.6$), and H5b is rejected. ViT-B/16 has
+one period, its patch: it is $5.5$ points less consistent at 8 pixels than at 16 ($4.4$ to $6.4$).
+All E6 estimates recur on a disjoint sample of images and with vertical shifts
+(Table~\ref{tab:replication}); the H7 estimates agree to within $0.002$.
+
+% ============================================================================================
+\section{Discussion}
+\label{sec:discussion}
+
+\paragraph{What the 1998 sentence gets right.} The claim holds as hedged, and its ``some degree''
+can be stated: by design, invariance is exact at multiples of the total stride, provided the network
+pools globally, its maps tile evenly and its boundary respects~\eqref{eq:commute}; it extends to
+$S/2$ only when a filter with a Nyquist zero feeds the global pool. LeNet-5 had
+neither condition. Of the three ingredients the sentence names, shared weights provide equivariance;
+local receptive fields play no part in the exact result; and sub-sampling confines exactness to the
+lattice, while its averaging form, which LeNet-5 used ($H=0$), keeps the change between lattice
+points smaller than max pooling: 7.8 times on average over off-lattice shifts with a global pool,
+and 2.6 times at one pixel with LeNet's flattening classifier. What turns equivariance into invariance is the
+global pool, which the sentence does not name.
+
+\paragraph{What training adds.} Consistency mixes invariance and margin. Anti-aliasing improves the
+first; newer training recipes improve consistency while their logits move more relative to the
+spread between images, with a larger margin per unit of logit change. This may explain why recipe
+and architecture changes can look equally effective on consistency or on softmax-based
+measures~\citep{gruver2023lie}; we did not compute such a measure. Three findings limit the margin
+account: half of the recipe gain comes with newly correct images, at equal margin the newer recipes
+flip 1.5 to 2.2 times as often, and MobileNetV2 doubles its margin with no gain in consistency. Reporting
+the logit change and the margin next to consistency would make such comparisons interpretable.
+
+\paragraph{Implications.} For architecture design, the exact results say where to look: a zero of
+the filter at the Nyquist frequency of the last stage removes the change at $S/2$, and nonlinearities
+after a sub-sampling are what keep finer shifts from being exact~\citep{michaeli2023alias}. For
+evaluation, a gain in consistency should not be read as a gain in invariance without the logit
+change.
+
+% ============================================================================================
+\section{Limitations}
+\label{sec:limitations}
+
+Comparisons across recipes depend on how logit distances are normalised, because the recipes change
+the logit scale; we use relative and scale-free measures and report raw values, but no single
+normaliser is canonical. We evaluate one checkpoint per recipe and architecture, so intervals reflect variation over images,
+not over training runs. A recipe bundles several changes, among them TrivialAugment, which includes
+translations, label smoothing, mixing augmentation and longer training~\citep{vryniotis2021train},
+and up to six points of accuracy; we do not separate them. Anti-aliasing is tested on ResNet-50
+only, with weights fine-tuned from the original. All checkpoints receive the same 256-pixel resize,
+although the newer recipe was tuned for 232. Circular shifts and circular padding isolate the
+architecture but are not realistic image translations; the window-shift experiments are, but they
+change image content. H4 to H7 and the two post hoc analyses arose after seeing data; new runs,
+disjoint samples and the pre-specified replication mitigate this but do not remove it. Intervals are
+not corrected for multiple comparisons, except in the Bonferroni check of E11.
+
+\section*{Reproducibility}
+
+The code, the result files and the analysis summary are included as ancillary files with this
+preprint (\texttt{anc/}); \texttt{README.md} there gives the commands, timings and versions (PyTorch
+2.15.0, torchvision 0.29.2). The per-image result arrays that the analysis reads (about 60~MB) are
+available from the author. The random-weight experiments
+take minutes on a laptop CPU; the checkpoint experiments took about 1.8 hours on a laptop GPU. Every
+result in this paper is printed by \texttt{src/analyse.py} into \texttt{results/summary.md} or
+\texttt{results/summary.json}; versions and timings are in the README.
+
+\section*{Use of AI tools}
+
+This work was carried out with Claude Code (Anthropic), using the models Claude Fable 5.2 and Claude
+Opus 5.5, in December 2026. The tool proposed the hypotheses and the experimental design, wrote and
+ran the code, computed the statistics, drew the figures, checked the references against their
+sources and drafted the text; separate model instances reviewed the analysis and recomputed reported
+numbers from the raw result files. The author directed the work and is responsible for the content.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+% ============================================================================================
+\clearpage
+\appendix
+\section{Additional results}
+\label{app:tables}
+
+\begin{table}[h]
+\centering\small
+\caption{E1, exactness of every operator and depth (500 images, 20 initialisations, float64).}
+\label{tab:e1}
+\footnotesize
+\begin{tabular}{@{}lrlll@{}}
+\toprule
+Operator & $S$ & Largest $r$, multiples of $S$ & Exact ($r<10^{-10}$) & Smallest $r$ elsewhere \\
+\midrule
+Strided convolution & 2 & $2.1\E{-16}$ & multiples of 2 & $1.9\E{-2}$ \\
+Max pooling & 2 & $2.1\E{-16}$ & multiples of 2 & $1.7\E{-2}$ \\
+Average pooling & 2 & $1.8\E{-16}$ & every shift & -- \\
+Strided convolution & 4 & $2.7\E{-16}$ & multiples of 4 & $5.5\E{-2}$ \\
+Max pooling & 4 & $3.0\E{-16}$ & multiples of 4 & $3.3\E{-2}$ \\
+Average pooling & 4 & $2.2\E{-16}$ & multiples of 2 & $5.1\E{-3}$ \\
+Strided convolution & 8 & $3.1\E{-16}$ & 8, 16 & $1.0\E{-1}$ \\
+Max pooling & 8 & $4.0\E{-16}$ & 8, 16 & $6.4\E{-2}$ \\
+Average pooling & 8 & $3.0\E{-16}$ & multiples of 4 & $8.3\E{-3}$ \\
+Blur pooling & 8 & $2.9\E{-16}$ & multiples of 4 & $4.8\E{-3}$ \\
+Max, then blur & 8 & $3.8\E{-16}$ & multiples of 4 & $1.0\E{-2}$ \\
+No sub-sampling & 1 & $4.0\E{-16}$ & every shift & -- \\
+Strided convolution & 16 & $3.2\E{-16}$ & 16 & $1.8\E{-1}$ \\
+Max pooling & 16 & $0$ & 16 & $1.2\E{-1}$ \\
+Average pooling & 16 & $0$ & 8, 16 & $1.1\E{-2}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\centering\small
+\caption{E7, the nonlinearity (500 images, 20 initialisations; ``ideal'' is a low-pass filter with
+cut-off at the new Nyquist frequency). Every one of the 21 cells matched its prediction.}
+\label{tab:e7}
+\begin{tabular}{@{}llll@{}}
+\toprule
+Filter & Activation & Exact shifts in 1 to 16 & Mean $r(1)$ \\
+\midrule
+none & linear / ReLU & 8, 16 & $0.14$ / $0.17$ \\
+none & GELU, tanh & 8, 16 & -- \\
+binomial / ideal & linear & all & $2.5\E{-16}$ / $2.8\E{-16}$ \\
+binomial / ideal & ReLU & 4, 8, 12, 16 & $8.3\E{-3}$ / $9.9\E{-3}$ \\
+binomial / ideal & GELU & 4, 8, 12, 16 & $4.7\E{-3}$ / $4.5\E{-3}$ \\
+binomial / ideal & tanh & 4, 8, 12, 16 & $5.4\E{-3}$ / $6.9\E{-3}$ \\
+binomial / ideal & ReLU at stage 1 only & all & $3.7\E{-16}$ / $4.3\E{-16}$ \\
+binomial / ideal & ReLU at stage 2 only & even shifts & $6.0\E{-3}$ / $6.5\E{-3}$ \\
+binomial / ideal & ReLU at stage 3 only & 4, 8, 12, 16 & $8.4\E{-3}$ / $9.8\E{-3}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\centering\small
+\caption{E8, layers between the last sub-sampling and the global pool ($S=8$, 500 images, 20
+initialisations). All 12 cells matched their predictions.}
+\label{tab:e8}
+\begin{tabular}{@{}llll@{}}
+\toprule
+Base & Between last sub-sampling and pool & Exact shifts & Mean $r(4)$, average / blur \\
+\midrule
+average, blur & nothing & multiples of 4 & $2.6\E{-16}$ / $2.8\E{-16}$ \\
+average, blur & 1 conv + ReLU & 8, 16 & $2.9\E{-2}$ / $1.6\E{-2}$ \\
+average, blur & 2 conv + ReLU & 8, 16 & $3.9\E{-2}$ / $2.1\E{-2}$ \\
+average, blur & 1 or 2 linear conv & multiples of 4 & $\le8.8\E{-16}$ \\
+average, blur & 1 linear conv, zero padding & none & $8.6\E{-2}$ / $6.5\E{-2}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\centering\small
+\caption{E9, torchvision architectures with random weights and circular padding (8 images, 3 seeds;
+shifts 1, 2, 4, 8, 16, 31, 32, 33, 64). GoogLeNet needs its ceil-mode pools made circular.}
+\label{tab:e9}
+\begin{tabular}{@{}L{7.4cm}lll@{}}
+\toprule
+Network & Exact shifts & Largest $r$ at 32, 64 & Mean $r(1)$ \\
+\midrule
+ResNet-18, ResNet-50, DenseNet-121, MobileNetV2, EfficientNet-B0, ConvNeXt-T, RegNetY-400MF, ShuffleNetV2, MnasNet-0.5, GoogLeNet & 32, 64 & $\le1.2\E{-15}$ & $0.015$ to $0.26$ \\
+VGG-11 (BN), as released (flattened $7\times7$) & none & $0.72$ & $0.17$ \\
+VGG-11 (BN) with a global pool & 32, 64 & $4.6\E{-16}$ & $0.046$ \\
+AlexNet, as released (flattened $6\times6$) & none & $0.71$ & $0.20$ \\
+SqueezeNet 1.1 (maps do not tile the image) & none & $0.094$ & $0.039$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\centering\small
+\caption{Replications of E6 on a sample sharing no image with the first, and with vertical instead
+of horizontal shifts: percentage points of consistency, with 95\% intervals.}
+\label{tab:replication}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+ & First sample, & Disjoint sample, & First sample, \\
+ & horizontal & horizontal & vertical \\
+\midrule
+H3: recipe effect & $3.1$ ($1.9$, $4.2$) & $2.9$ ($1.6$, $4.2$) & $2.4$ ($1.2$, $3.5$) \\
+H3: anti-aliasing effect & $2.6$ ($1.4$, $3.6$) & $2.6$ ($1.4$, $3.7$) & $1.9$ ($0.8$, $3.0$) \\
+H3: their difference & $0.5$ ($-0.6$, $1.6$) & $0.3$ ($-0.8$, $1.4$) & $0.5$ ($-0.6$, $1.6$) \\
+H5a: peak at 16 pixels & $1.3$ ($1.0$, $1.5$) & $1.2$ ($1.0$, $1.5$) & $1.0$ ($0.7$, $1.2$) \\
+H5b: peak, original minus new & $0.2$ ($-0.1$, $0.6$) & $0.1$ ($-0.2$, $0.5$) & $0.0$ ($-0.4$, $0.3$) \\
+H6: ViT-B/16, $c(8)-c(16)$ & $-5.5$ ($-6.4$, $-4.4$) & $-5.8$ ($-6.8$, $-4.7$) & $-5.4$ ($-6.5$, $-4.5$) \\
+H7: change in margin, new recipe & $0.067$ & $0.066$ & $0.068$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\centering\small
+\caption{E11, newer recipe against original recipe for five architectures (1{,}000 images, 95\%
+intervals over images). Accuracy is at the centre window; consistency is over all window pairs; the margin is on the
+scale of $r$; ``units'' is the margin in one-pixel logit changes. ResNet-50 is the E6 pair.}
+\label{tab:e11}
+\footnotesize\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+Architecture & Accuracy & $\Delta c$, points (P1) & Same, both correct & $r(1)$ (P2) & Margin (P3) & Units \\
+\midrule
+ResNet-50 & 65.6 / 71.1 & $+3.1$ ($1.9$, $4.2$) & $+1.9$ ($1.1$, $2.8$) & 0.075 / 0.104 & 0.032 / 0.100 & 0.43 / 0.96 \\
+ResNet-101 & 66.2 / 72.1 & $+2.2$ ($1.1$, $3.4$) & $+1.9$ ($1.1$, $2.7$) & 0.074 / 0.084 & 0.036 / 0.128 & 0.48 / 1.54 \\
+ResNeXt-50 & 68.5 / 71.2 & $+1.8$ ($0.7$, $3.0$) & $+0.3$ ($-0.4$, $1.0$) & 0.084 / 0.088 & 0.044 / 0.122 & 0.52 / 1.38 \\
+Wide ResNet-50-2 & 68.1 / 71.3 & $+3.7$ ($2.5$, $4.8$) & $+2.0$ ($1.2$, $2.9$) & 0.068 / 0.082 & 0.047 / 0.114 & 0.70 / 1.38 \\
+MobileNetV2 & 60.7 / 61.4 & $-0.1$ ($-1.3$, $1.2$) & $-0.8$ ($-1.9$, $0.4$) & 0.097 / 0.123 & 0.023 / 0.045 & 0.23 / 0.36 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\centering\small
+\caption{Margin calibration (post hoc): flip rate between neighbouring windows, observed and
+predicted from the original checkpoint's flip rate at the same margin (20 quantile bins; 10 bins give
+the same ratios to within $0.04$; 1{,}000 bootstrap resamples), and the AUC with which the margin
+alone predicts a flip. Lower block: control between architectures trained with the same recipe,
+ResNet-50 as the reference.}
+\label{tab:calib}
+\footnotesize
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Newer recipe (or variant) & Predicted & Observed & Observed / predicted & AUC, margin alone \\
+\midrule
+ResNet-50 & 0.029 & 0.055 & $1.87$ ($1.73$, $2.02$) & 0.939 \\
+ResNet-101 & 0.022 & 0.048 & $2.20$ ($1.83$, $2.36$) & 0.943 \\
+ResNeXt-50 & 0.025 & 0.053 & $2.08$ ($1.85$, $2.26$) & 0.943 \\
+Wide ResNet-50-2 & 0.028 & 0.042 & $1.50$ ($1.38$, $1.62$) & 0.951 \\
+MobileNetV2 & 0.058 & 0.097 & $1.65$ ($1.55$, $1.76$) & 0.910 \\
+Anti-aliased ResNet-50 (vs.\ original) & 0.049 & 0.052 & $1.06$ ($0.98$, $1.13$) & 0.943 \\
+ViT-B/16 (vs.\ original ResNet-50) & 0.025 & 0.051 & $2.03$ ($1.88$, $2.20$) & 0.940 \\
+\midrule
+\multicolumn{5}{@{}l}{\emph{Same recipe, other architecture, against ResNet-50 (original / newer recipe)}} \\
+ResNet-101 & & & $1.04$ / $1.23$ & \\
+ResNeXt-50 & & & $1.08$ / $1.20$ & \\
+Wide ResNet-50-2 & & & $1.33$ / $1.07$ & \\
+MobileNetV2 & & & $0.79$ / $0.74$ & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\centering\small
+\caption{Raw values without normalisation, original / newer recipe (post hoc): mean one-pixel logit
+change, mean distance between the logits of two images, and mean top-1 margin. The newer recipes
+shrink the logit scale about fourfold, so raw values are not comparable across recipes.}
+\label{tab:raw}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Architecture & One-pixel change & Between-image distance & Margin \\
+\midrule
+ResNet-50 & 7.81 / 2.41 & 103.7 / 23.2 & 3.37 / 2.32 \\
+ResNet-101 & 7.76 / 2.09 & 104.3 / 25.0 & 3.73 / 3.21 \\
+ResNeXt-50 & 8.16 / 2.24 & 96.6 / 25.4 & 4.26 / 3.09 \\
+Wide ResNet-50-2 & 5.78 / 1.83 & 85.2 / 22.3 & 4.04 / 2.54 \\
+MobileNetV2 & 12.12 / 4.13 & 125.1 / 33.6 & 2.84 / 1.50 \\
+Anti-aliased ResNet-50 (vs.\ original) & 7.81 / 5.53 & 103.7 / 97.4 & 3.37 / 3.55 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\centering\small
+\caption{Change in mean consistency over shifts of 1 to 8 pixels (newer minus original recipe, in
+points) by correctness at the centre window (post hoc): number of images, mean change in the
+stratum, and contribution to the total (the contributions add up to the total).}
+\label{tab:strata}
+\footnotesize\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Architecture & Both correct & Both wrong & Only newer correct & Only original correct & Total \\
+\midrule
+ResNet-50 & 616: $+1.9$ ($+1.2$) & 249: $+1.7$ ($+0.4$) & 95: $+16.4$ ($+1.6$) & 40: $-2.0$ ($-0.1$) & $+3.1$ \\
+ResNet-101 & 625: $+1.9$ ($+1.2$) & 242: $+1.8$ ($+0.4$) & 96: $+9.7$ ($+0.9$) & 37: $-8.6$ ($-0.3$) & $+2.2$ \\
+ResNeXt-50 & 635: $+0.3$ ($+0.2$) & 238: $+2.4$ ($+0.6$) & 77: $+17.1$ ($+1.3$) & 50: $-4.9$ ($-0.2$) & $+1.8$ \\
+Wide ResNet-50-2 & 639: $+2.0$ ($+1.3$) & 245: $+5.0$ ($+1.2$) & 74: $+13.2$ ($+1.0$) & 42: $+4.1$ ($+0.2$) & $+3.7$ \\
+MobileNetV2 & 541: $-0.8$ ($-0.4$) & 320: $+1.0$ ($+0.3$) & 73: $+8.3$ ($+0.6$) & 66: $-8.7$ ($-0.6$) & $-0.1$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\end{document}

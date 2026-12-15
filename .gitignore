@@ -1,0 +1,7 @@
+.venv/
+data/
+checkpoints/
+__pycache__/
+paper/build/
+.DS_Store
+report/

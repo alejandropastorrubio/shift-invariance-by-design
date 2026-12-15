@@ -1,0 +1,15 @@
+resnet50_v1/native/circular          acc 0.656  c(1) 0.922  c(8) 0.873  c(16) 0.881  c(32) 0.884  r(1) 0.116  r(32) 2.04e-01    106 s
+resnet50_v1/native/crop              acc 0.655  c(1) 0.933  c(8) 0.881  c(16) 0.893  c(32) 0.868  r(1) 0.089  r(32) 1.74e-01     84 s
+resnet50_v1/circular/circular        acc 0.607  c(1) 0.907  c(8) 0.874  c(16) 0.912  c(32) 1.000  r(1) 0.093  r(32) 3.03e-07    112 s
+resnet50_v1/circular float64 check: r(1) 7.94e-02  r(16) 9.34e-02  r(31) 1.02e-01  r(32) 1.56e-16  r(33) 7.94e-02  r(64) 1.61e-16
+resnet50_v2/native/circular          acc 0.711  c(1) 0.938  c(8) 0.913  c(16) 0.902  c(32) 0.899  r(1) 0.125  r(32) 3.69e-01     94 s
+resnet50_v2/native/crop              acc 0.705  c(1) 0.943  c(8) 0.917  c(16) 0.901  c(32) 0.906  r(1) 0.111  r(32) 1.93e-01     72 s
+resnet50_v2/circular/circular        acc 0.699  c(1) 0.932  c(8) 0.912  c(16) 0.910  c(32) 1.000  r(1) 0.142  r(32) 4.24e-07     95 s
+resnet50_v2/circular float64 check: r(1) 1.41e-01  r(16) 2.09e-01  r(31) 1.71e-01  r(32) 1.28e-16  r(33) 1.41e-01  r(64) 1.35e-16
+resnet50_aa/native/circular          acc 0.663  c(1) 0.937  c(8) 0.908  c(16) 0.912  c(32) 0.890  r(1) 0.094  r(32) 1.98e-01     94 s
+resnet50_aa/native/crop              acc 0.656  c(1) 0.959  c(8) 0.932  c(16) 0.935  c(32) 0.897  r(1) 0.066  r(32) 1.67e-01     92 s
+resnet50_aa/circular/circular        acc 0.619  c(1) 0.937  c(8) 0.921  c(16) 0.963  c(32) 1.000  r(1) 0.071  r(32) 3.02e-07    131 s
+resnet50_aa/circular float64 check: r(1) 6.96e-02  r(16) 4.97e-02  r(31) 6.34e-02  r(32) 5.42e-16  r(33) 6.96e-02  r(64) 5.46e-16
+vit_b_16/native/circular             acc 0.712  c(1) 0.943  c(8) 0.874  c(16) 0.944  c(32) 0.924  r(1) 0.134  r(32) 1.60e-01    317 s
+vit_b_16/native/crop                 acc 0.711  c(1) 0.956  c(8) 0.888  c(16) 0.939  c(32) 0.898  r(1) 0.110  r(32) 1.98e-01    267 s
+done in 1476 s

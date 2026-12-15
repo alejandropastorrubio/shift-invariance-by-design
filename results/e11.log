@@ -1,0 +1,10 @@
+resnet101_v1         acc 0.662  c(1) 0.941  c(8) 0.895  c(16) 0.902  c(24) 0.868  c(32) 0.905  device check 3.0e-06     267 s
+resnet101_v2         acc 0.721  c(1) 0.952  c(8) 0.924  c(16) 0.929  c(24) 0.910  c(32) 0.934  device check 2.3e-05     281 s
+resnext50_32x4d_v1   acc 0.685  c(1) 0.936  c(8) 0.904  c(16) 0.902  c(24) 0.881  c(32) 0.882  device check 4.1e-06     214 s
+resnext50_32x4d_v2   acc 0.712  c(1) 0.947  c(8) 0.926  c(16) 0.927  c(24) 0.905  c(32) 0.916  device check 1.6e-05     214 s
+wide_resnet50_2_v1   acc 0.681  c(1) 0.938  c(8) 0.892  c(16) 0.882  c(24) 0.865  c(32) 0.884  device check 6.3e-06     383 s
+wide_resnet50_2_v2   acc 0.713  c(1) 0.958  c(8) 0.936  c(16) 0.931  c(24) 0.919  c(32) 0.926  device check 1.2e-05     363 s
+mobilenet_v2_v1      acc 0.607  c(1) 0.909  c(8) 0.865  c(16) 0.869  c(24) 0.826  c(32) 0.830  device check 3.9e-06      46 s
+mobilenet_v2_v2      acc 0.614  c(1) 0.903  c(8) 0.871  c(16) 0.883  c(24) 0.839  c(32) 0.866  device check 8.1e-06      45 s
+done in 1817 s
+exit 0
